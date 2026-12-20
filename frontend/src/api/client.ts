@@ -1,34 +1,29 @@
 import axios from 'axios';
 
-const API_BASE_URL = 'http://localhost:8000/api';
+const API_BASE_URL = `${import.meta.env.VITE_API_URL ?? 'http://localhost:8000'}/api`;
 
 export interface GenerateRequest {
   prompt: string;
   max_tokens?: number;
+  /** 0 means greedy decoding. */
   temperature?: number;
-  stream?: boolean;
   use_speculative?: boolean;
   use_kv_cache?: boolean;
-  use_batching?: boolean;
+}
+
+export interface OptimizationStats {
+  speculative_tokens_drafted: number;
+  speculative_tokens_accepted: number;
+  speculative_tokens_rejected: number;
+  kv_cache: boolean;
 }
 
 export interface GenerateResponse {
+  /** The completion only, without the prompt. */
   text: string;
   tokens_generated: number;
   generation_time_ms: number;
-  optimization_stats: {
-    speculative_tokens_accepted: number;
-    speculative_tokens_rejected: number;
-    kv_cache_hits: number;
-    batch_size: number;
-  };
-}
-
-export interface Model {
-  id: string;
-  name: string;
-  description: string;
-  context_length: number;
+  optimization_stats: OptimizationStats;
 }
 
 const client = axios.create({
@@ -42,8 +37,3 @@ export const generateText = async (request: GenerateRequest): Promise<GenerateRe
   const response = await client.post<GenerateResponse>('/generate', request);
   return response.data;
 };
-
-export const listModels = async (): Promise<{ models: Model[] }> => {
-  const response = await client.get<{ models: Model[] }>('/models');
-  return response.data;
-}; 
