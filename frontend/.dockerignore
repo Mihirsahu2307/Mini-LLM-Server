@@ -1,0 +1,8 @@
+# Installed inside the image by `npm ci`; a host copy would overwrite it
+# with binaries built for the wrong platform (esbuild, rollup).
+node_modules
+dist
+dist-ssr
+*.local
+*.log
+.DS_Store
