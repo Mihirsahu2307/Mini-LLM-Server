@@ -1,41 +1,92 @@
 # Mini-LLM-Server
- Minimal server for local LLMs equipped with several inference optimization techniques that can be configured via a UI. 
- 
- Project is still under development. Few optimizations have been added, few more to come.
 
+A minimal server for local LLMs with inference optimizations you can switch on and off from a chat UI.
 
-## Features (some are TODO)
-- Batching (static and dynamic)
-- KV Caching
-- Prompt Caching (Prefix Caching)
-- Tensor Parallelism
-- Speculative Decoding
+The server always returns text from the **target** model (`gpt2-medium` by default). The optimizations only change how fast that text is produced, so you can compare their speed on the same output distribution.
 
+## Optimizations
+
+| Optimization | Status |
+| --- | --- |
+| Speculative decoding | Done. A small **draft** model (`gpt2`) proposes tokens and the target model checks them in one forward pass, using the rejection-sampling rule from the paper, so the output follows the target model's distribution exactly. Works for sampling and for greedy decoding (temperature 0). |
+| KV cache | Done. Reuses attention keys and values from earlier tokens. Applies to both standard and speculative decoding; with speculative decoding, the cache entries for rejected draft tokens are dropped. |
+| Batching (static and dynamic) | Not started |
+| Prompt caching (prefix caching) | Not started |
+| Tensor parallelism | Not started |
+
+## Running it
+
+```bash
+docker compose up --build
+```
+
+- Chat UI: http://localhost:5173
+- API: http://localhost:8000 (interactive docs at http://localhost:8000/docs)
+
+The models download from Hugging Face on first start.
+
+### API
+
+`POST /api/generate`
+
+```json
+{
+  "prompt": "The capital of France is",
+  "max_tokens": 100,
+  "temperature": 0.7,
+  "use_speculative": true,
+  "use_kv_cache": true
+}
+```
+
+`temperature` 0 means greedy decoding. The response holds the completion (without the prompt), the number of tokens generated, the time taken, and how many draft tokens were proposed, accepted and rejected.
+
+`GET /api/models` lists the target and draft models the server has loaded.
+
+### Configuration
+
+Set these environment variables on the backend:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TARGET_MODEL` | `gpt2-medium` | Model that generates the output |
+| `DRAFT_MODEL` | `gpt2` | Model that proposes draft tokens. It must use the same tokenizer as the target. |
+| `NUM_DRAFT_TOKENS` | `5` | Draft tokens proposed per verification step |
+
+### Tests
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+pytest
+```
+
+The tests use tiny randomly initialised GPT-2 models, so they don't download anything.
+
+## Project structure
+
+```
+.
+├── backend/                  # Python FastAPI server
+│   ├── app/
+│   │   ├── api/              # HTTP endpoints
+│   │   ├── core/             # Model loading and the generation engine
+│   │   ├── optimizations/    # Speculative decoding and KV cache helpers
+│   │   ├── config.py         # Settings from environment variables
+│   │   └── main.py           # App setup
+│   ├── tests/
+│   └── Dockerfile
+├── frontend/                 # React + TypeScript chat UI (Vite, Chakra UI)
+│   └── src/
+│       ├── api/              # API client
+│       └── components/       # Chat page
+└── docker-compose.yml
+```
 
 ## Papers read for the optimizations
+
 - ZeRO: https://arxiv.org/pdf/1910.02054
 - Speculative Decoding: https://arxiv.org/pdf/2211.17192
 - Self-Speculative Decoding: https://arxiv.org/pdf/2309.08168
 - Survey blog: https://www.aussieai.com/research/inference-optimization
 - Survey paper: https://arxiv.org/pdf/2404.14294 (pretty exhaustive)
-
-
-## Project Structure
-
-```
-.
-├── backend/                 # Python FastAPI server
-│   ├── app/                # Main application code
-│   │   ├── core/          # Core LLM functionality
-│   │   ├── optimizations/ # LLM optimization techniques
-│   │   └── api/           # API endpoints
-│   ├── tests/             # Backend tests
-│   └── Dockerfile         # Backend Docker configuration
-├── frontend/               # TypeScript/React frontend
-│   ├── src/               # Source code
-│   │   ├── components/    # React components
-│   │   ├── hooks/        # Custom React hooks
-│   │   └── types/        # TypeScript type definitions
-│   └── Dockerfile         # Frontend Docker configuration
-└── docker-compose.yml     # Docker compose configuration
-```

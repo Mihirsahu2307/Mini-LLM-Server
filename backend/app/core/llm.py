@@ -1,97 +1,127 @@
-from typing import Optional, Dict, Any
+import threading
 import time
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from dataclasses import dataclass
+from typing import Any, Optional
+
 import torch
-from app.optimizations.kv_cache import KVCache
-from app.optimizations.batching import BatchManager
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from app.config import Settings
 from app.optimizations.speculative import SpeculativeDecoder
 
+
+@dataclass
+class GenerationResult:
+    text: str  # the completion only, without the prompt
+    tokens_generated: int
+    generation_time_ms: int
+    speculative_tokens_drafted: int
+    speculative_tokens_accepted: int
+    kv_cache: bool
+
+
 class LLMEngine:
-    def __init__(self):
-        self.model = None
-        self.tokenizer = None
-        self.kv_cache = KVCache()
-        self.batch_manager = BatchManager()
-        self.speculative_decoder = SpeculativeDecoder()
-        self._load_model()
+    """Generates text from the target model, optionally with speculative decoding.
 
-    def _load_model(self):
-        """Load the model and tokenizer"""
-        model_name = "gpt2"  # Start with a small model for testing
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
-        self.model = AutoModelForCausalLM.from_pretrained(model_name)
-        if torch.cuda.is_available():
-            self.model = self.model.cuda()
+    Both paths sample from the same distribution (the target model at the given
+    temperature, no top-k or top-p), so the optimization switches only change
+    speed, not what the model can say.
+    """
 
-    async def generate(
+    def __init__(
+        self,
+        tokenizer: Any,
+        target_model: Any,
+        draft_model: Any,
+        num_draft_tokens: int,
+        target_name: str,
+        draft_name: str,
+    ):
+        if draft_model.config.vocab_size != target_model.config.vocab_size:
+            raise ValueError(
+                f"Draft model {draft_name} and target model {target_name} must share a vocabulary"
+            )
+        self.tokenizer = tokenizer
+        self.target_model = target_model.eval()
+        self.draft_model = draft_model.eval()
+        self.target_name = target_name
+        self.draft_name = draft_name
+        self.device = next(target_model.parameters()).device
+        self.context_length = target_model.config.max_position_embeddings
+        self.speculative_decoder = SpeculativeDecoder(target_model, draft_model, num_draft_tokens)
+        # One generation at a time: the models are shared and requests run in
+        # FastAPI's thread pool.
+        self._lock = threading.Lock()
+
+    @classmethod
+    def load(cls, settings: Settings) -> "LLMEngine":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        return cls(
+            tokenizer=AutoTokenizer.from_pretrained(settings.target_model),
+            target_model=AutoModelForCausalLM.from_pretrained(settings.target_model).to(device),
+            draft_model=AutoModelForCausalLM.from_pretrained(settings.draft_model).to(device),
+            num_draft_tokens=settings.num_draft_tokens,
+            target_name=settings.target_model,
+            draft_name=settings.draft_model,
+        )
+
+    def generate(
         self,
         prompt: str,
         max_tokens: int = 100,
         temperature: float = 0.7,
-        stream: bool = False,
         use_speculative: bool = True,
         use_kv_cache: bool = True,
-        use_batching: bool = True
-    ) -> Dict[str, Any]:
-        """Generate text from the model with optimizations"""
-        start_time = time.time()
-        
-        if use_speculative:
-            response = self.speculative_decoder.generate(
-                prompt=prompt,
-                max_tokens=max_tokens,
-                temperature=temperature
-            )
-            response["generation_time_ms"] = int((time.time() - start_time) * 1000)
-            response["optimization_stats"] = {
-                "speculative_tokens_accepted": response.get("speculative_tokens_accepted", 0),
-                "speculative_tokens_rejected": response.get("speculative_tokens_rejected", 0),
-                "kv_cache_hits": 0,
-                "batch_size": 1
-            }
-            return response
-
-        # Tokenize input
-        inputs = self.tokenizer(prompt, return_tensors="pt")
-        if torch.cuda.is_available():
-            inputs = {k: v.cuda() for k, v in inputs.items()}
-
-        # Apply KV caching if available
-        kv_cache_hits = 0
-        if use_kv_cache and self.kv_cache.has_cache():
-            inputs = self.kv_cache.apply_cache(inputs)
-            kv_cache_hits = 1
-
-        # Generate
-        with torch.no_grad():
-            outputs = self.model.generate(
-                **inputs,
-                max_new_tokens=max_tokens,
-                temperature=temperature,
-                do_sample=True,
-                pad_token_id=self.tokenizer.eos_token_id
+        generator: Optional[torch.Generator] = None,
+    ) -> GenerationResult:
+        input_ids = self.tokenizer(prompt, return_tensors="pt")["input_ids"][0].to(self.device)
+        if len(input_ids) + max_tokens > self.context_length:
+            raise ValueError(
+                f"Prompt ({len(input_ids)} tokens) plus max_tokens ({max_tokens}) is longer "
+                f"than the model's context of {self.context_length} tokens"
             )
 
-        # Update KV cache
-        if use_kv_cache:
-            self.kv_cache.update_cache(outputs)
+        with self._lock:
+            start = time.perf_counter()
+            drafted = accepted = 0
+            if use_speculative:
+                result = self.speculative_decoder.generate(
+                    input_ids,
+                    max_new_tokens=max_tokens,
+                    temperature=temperature,
+                    use_kv_cache=use_kv_cache,
+                    eos_token_id=self.tokenizer.eos_token_id,
+                    generator=generator,
+                )
+                new_ids = result.token_ids
+                drafted, accepted = result.drafted, result.accepted
+            else:
+                new_ids = self._generate_standard(input_ids, max_tokens, temperature, use_kv_cache)
+            elapsed_ms = int((time.perf_counter() - start) * 1000)
 
-        # Decode and return
-        generated_text = self.tokenizer.decode(outputs[0], skip_special_tokens=True)
-        tokens_generated = len(outputs[0]) - len(inputs["input_ids"][0])
-        
-        return {
-            "text": generated_text,
-            "tokens_generated": tokens_generated,
-            "generation_time_ms": int((time.time() - start_time) * 1000),
-            "optimization_stats": {
-                "speculative_tokens_accepted": 0,
-                "speculative_tokens_rejected": 0,
-                "kv_cache_hits": kv_cache_hits,
-                "batch_size": 1
-            }
-        }
+        return GenerationResult(
+            text=self.tokenizer.decode(new_ids, skip_special_tokens=True),
+            tokens_generated=len(new_ids),
+            generation_time_ms=elapsed_ms,
+            speculative_tokens_drafted=drafted,
+            speculative_tokens_accepted=accepted,
+            kv_cache=use_kv_cache,
+        )
 
-    def clear_cache(self):
-        """Clear the KV cache"""
-        self.kv_cache.clear() 
+    @torch.no_grad()
+    def _generate_standard(
+        self, input_ids: torch.Tensor, max_tokens: int, temperature: float, use_kv_cache: bool
+    ) -> torch.Tensor:
+        if temperature > 0:
+            sampling = {"do_sample": True, "temperature": temperature, "top_k": 0, "top_p": 1.0}
+        else:
+            sampling = {"do_sample": False}
+        outputs = self.target_model.generate(
+            input_ids=input_ids.unsqueeze(0),
+            attention_mask=torch.ones_like(input_ids).unsqueeze(0),
+            max_new_tokens=max_tokens,
+            use_cache=use_kv_cache,
+            pad_token_id=self.tokenizer.eos_token_id,
+            **sampling,
+        )
+        return outputs[0, len(input_ids):]

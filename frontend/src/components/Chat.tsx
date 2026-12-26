@@ -17,23 +17,31 @@ import {
   Badge,
   Tooltip,
 } from '@chakra-ui/react';
+import axios from 'axios';
 import { generateText } from '../api/client';
-import type { GenerateRequest } from '../api/client';
+import type { GenerateRequest, GenerateResponse } from '../api/client';
 
 interface Message {
   role: 'user' | 'assistant';
   content: string;
-  timing?: {
-    generation_time_ms: number;
-    tokens_generated: number;
-    optimization_stats: {
-      speculative_tokens_accepted: number;
-      speculative_tokens_rejected: number;
-      kv_cache_hits: number;
-      batch_size: number;
-    };
-  };
+  stats?: Omit<GenerateResponse, 'text'>;
 }
+
+const OptimizationSwitch = ({ label, isChecked, onChange, tooltip }: {
+  label: string;
+  isChecked: boolean;
+  onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  tooltip: string;
+}) => (
+  <Tooltip label={tooltip}>
+    <FormControl display="flex" alignItems="center">
+      <FormLabel htmlFor={label} mb="0">
+        {label}
+      </FormLabel>
+      <Switch id={label} isChecked={isChecked} onChange={onChange} />
+    </FormControl>
+  </Tooltip>
+);
 
 export const Chat: React.FC = () => {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -42,7 +50,6 @@ export const Chat: React.FC = () => {
   const [optimizations, setOptimizations] = useState({
     use_speculative: true,
     use_kv_cache: true,
-    use_batching: true,
   });
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const toast = useToast();
@@ -59,34 +66,26 @@ export const Chat: React.FC = () => {
     e.preventDefault();
     if (!input.trim()) return;
 
-    const userMessage: Message = { role: 'user', content: input };
-    setMessages(prev => [...prev, userMessage]);
+    const prompt = input;
+    setMessages(prev => [...prev, { role: 'user', content: prompt }]);
     setInput('');
     setIsLoading(true);
 
     try {
       const request: GenerateRequest = {
-        prompt: input,
+        prompt,
         max_tokens: 100,
         temperature: 0.7,
         ...optimizations,
       };
 
-      const response = await generateText(request);
-      const assistantMessage: Message = {
-        role: 'assistant',
-        content: response.text,
-        timing: {
-          generation_time_ms: response.generation_time_ms,
-          tokens_generated: response.tokens_generated,
-          optimization_stats: response.optimization_stats,
-        },
-      };
-      setMessages(prev => [...prev, assistantMessage]);
+      const { text, ...stats } = await generateText(request);
+      setMessages(prev => [...prev, { role: 'assistant', content: text, stats }]);
     } catch (error) {
+      const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined;
       toast({
         title: 'Error',
-        description: 'Failed to generate response',
+        description: typeof detail === 'string' ? detail : 'Failed to generate response',
         status: 'error',
         duration: 3000,
         isClosable: true,
@@ -96,21 +95,6 @@ export const Chat: React.FC = () => {
     }
   };
 
-  const OptimizationSwitch = ({ label, isChecked, onChange, tooltip }: {
-    label: string;
-    isChecked: boolean;
-    onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-    tooltip: string;
-  }) => (
-    <Tooltip label={tooltip}>
-      <FormControl display="flex" alignItems="center">
-        <FormLabel htmlFor={label} mb="0">
-          {label}
-        </FormLabel>
-        <Switch id={label} isChecked={isChecked} onChange={onChange} />
-      </FormControl>
-    </Tooltip>
-  );
 
   return (
     <Container maxW="container.md" h="100vh" py={4}>
@@ -124,19 +108,13 @@ export const Chat: React.FC = () => {
               label="Speculative Decoding"
               isChecked={optimizations.use_speculative}
               onChange={(e) => setOptimizations(prev => ({ ...prev, use_speculative: e.target.checked }))}
-              tooltip="Uses a smaller model to predict tokens and a larger model to verify them"
+              tooltip="A smaller model drafts tokens and the main model checks them in one pass. Same output distribution, fewer passes of the main model."
             />
             <OptimizationSwitch
               label="KV Cache"
               isChecked={optimizations.use_kv_cache}
               onChange={(e) => setOptimizations(prev => ({ ...prev, use_kv_cache: e.target.checked }))}
-              tooltip="Caches key-value pairs to speed up repeated token generation"
-            />
-            <OptimizationSwitch
-              label="Batching"
-              isChecked={optimizations.use_batching}
-              onChange={(e) => setOptimizations(prev => ({ ...prev, use_batching: e.target.checked }))}
-              tooltip="Processes multiple requests together for better throughput"
+              tooltip="Reuses attention keys and values from earlier tokens instead of recomputing them for every new token"
             />
           </VStack>
         </Box>
@@ -161,24 +139,23 @@ export const Chat: React.FC = () => {
                 maxW="80%"
               >
                 <Text>{message.content}</Text>
-                {message.timing && (
+                {message.stats && (
                   <Box mt={2}>
                     <HStack spacing={2} fontSize="sm" color="gray.600">
                       <Badge colorScheme="blue">
-                        {message.timing.generation_time_ms}ms
+                        {message.stats.generation_time_ms}ms
                       </Badge>
                       <Badge colorScheme="green">
-                        {message.timing.tokens_generated} tokens
+                        {message.stats.tokens_generated} tokens
                       </Badge>
-                      {message.timing.optimization_stats.speculative_tokens_accepted > 0 && (
+                      {message.stats.optimization_stats.speculative_tokens_drafted > 0 && (
                         <Badge colorScheme="purple">
-                          {message.timing.optimization_stats.speculative_tokens_accepted} accepted
+                          {message.stats.optimization_stats.speculative_tokens_accepted}/
+                          {message.stats.optimization_stats.speculative_tokens_drafted} drafts accepted
                         </Badge>
                       )}
-                      {message.timing.optimization_stats.speculative_tokens_rejected > 0 && (
-                        <Badge colorScheme="red">
-                          {message.timing.optimization_stats.speculative_tokens_rejected} rejected
-                        </Badge>
+                      {message.stats.optimization_stats.kv_cache && (
+                        <Badge colorScheme="gray">KV cache</Badge>
                       )}
                     </HStack>
                   </Box>
