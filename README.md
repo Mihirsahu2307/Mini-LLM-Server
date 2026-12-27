@@ -23,7 +23,7 @@ docker compose up --build
 - Chat UI: http://localhost:5173
 - API: http://localhost:8000 (interactive docs at http://localhost:8000/docs)
 
-The models download from Hugging Face on first start.
+The models download from Hugging Face on first start and are kept in the `hf-cache` Docker volume, so rebuilding the containers doesn't download them again. Run `docker compose down -v` to delete them.
 
 ### API
 
