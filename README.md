@@ -6,6 +6,8 @@ The server always returns text from the **target** model (`gpt2-medium` by defau
 
 ## Optimizations
 
+New to these ideas? [docs/README.md](docs/README.md) walks through how a request flows and how each optimization works, with diagrams.
+
 | Optimization | Status |
 | --- | --- |
 | Speculative decoding | Done. A small **draft** model (`gpt2`) proposes tokens and the target model checks them in one forward pass, using the rejection-sampling rule from the paper, so the output follows the target model's distribution exactly. Works for sampling and for greedy decoding (temperature 0). |
