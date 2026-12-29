@@ -50,6 +50,7 @@ export const Chat: React.FC = () => {
   const [optimizations, setOptimizations] = useState({
     use_speculative: true,
     use_kv_cache: true,
+    use_prompt_lookup: false,
   });
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const toast = useToast();
@@ -107,7 +108,12 @@ export const Chat: React.FC = () => {
             <OptimizationSwitch
               label="Speculative Decoding"
               isChecked={optimizations.use_speculative}
-              onChange={(e) => setOptimizations(prev => ({ ...prev, use_speculative: e.target.checked }))}
+              onChange={(e) => setOptimizations(prev => ({
+                ...prev,
+                use_speculative: e.target.checked,
+                // Both guess tokens for the same check step, so only one can be on.
+                use_prompt_lookup: e.target.checked ? false : prev.use_prompt_lookup,
+              }))}
               tooltip="A smaller model drafts tokens and the main model checks them in one pass. Same output distribution, fewer passes of the main model."
             />
             <OptimizationSwitch
@@ -115,6 +121,16 @@ export const Chat: React.FC = () => {
               isChecked={optimizations.use_kv_cache}
               onChange={(e) => setOptimizations(prev => ({ ...prev, use_kv_cache: e.target.checked }))}
               tooltip="Reuses attention keys and values from earlier tokens instead of recomputing them for every new token"
+            />
+            <OptimizationSwitch
+              label="Prompt Lookup"
+              isChecked={optimizations.use_prompt_lookup}
+              onChange={(e) => setOptimizations(prev => ({
+                ...prev,
+                use_prompt_lookup: e.target.checked,
+                use_speculative: e.target.checked ? false : prev.use_speculative,
+              }))}
+              tooltip="Guesses the next tokens by finding the latest words earlier in the text, then the main model checks them in one pass. No second model; helps most when the answer repeats the prompt. Turns off speculative decoding."
             />
           </VStack>
         </Box>

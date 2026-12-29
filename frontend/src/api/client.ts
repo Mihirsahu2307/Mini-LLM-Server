@@ -9,9 +9,12 @@ export interface GenerateRequest {
   temperature?: number;
   use_speculative?: boolean;
   use_kv_cache?: boolean;
+  /** Can't be combined with use_speculative. */
+  use_prompt_lookup?: boolean;
 }
 
 export interface OptimizationStats {
+  /** Guessed tokens, from the draft model or from prompt lookup. */
   speculative_tokens_drafted: number;
   speculative_tokens_accepted: number;
   speculative_tokens_rejected: number;

@@ -44,11 +44,25 @@ def client(engine):
 def test_generate_passes_options_and_reports_stats(client, engine):
     response = client.post(
         "/api/generate",
-        json={"prompt": "Hello", "max_tokens": 5, "temperature": 0, "use_speculative": False, "use_kv_cache": False},
+        json={
+            "prompt": "Hello",
+            "max_tokens": 5,
+            "temperature": 0,
+            "use_speculative": False,
+            "use_kv_cache": False,
+            "use_prompt_lookup": True,
+        },
     )
     assert response.status_code == 200
     assert engine.calls == [
-        {"prompt": "Hello", "max_tokens": 5, "temperature": 0, "use_speculative": False, "use_kv_cache": False}
+        {
+            "prompt": "Hello",
+            "max_tokens": 5,
+            "temperature": 0,
+            "use_speculative": False,
+            "use_kv_cache": False,
+            "use_prompt_lookup": True,
+        }
     ]
     assert response.json() == {
         "text": " world",
@@ -67,6 +81,7 @@ def test_generate_defaults(client, engine):
     assert client.post("/api/generate", json={"prompt": "Hi"}).status_code == 200
     assert engine.calls[0]["use_speculative"] is True
     assert engine.calls[0]["use_kv_cache"] is True
+    assert engine.calls[0]["use_prompt_lookup"] is False
 
 
 @pytest.mark.parametrize(

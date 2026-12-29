@@ -7,6 +7,7 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from app.config import Settings
+from app.optimizations.prompt_lookup import PromptLookupDecoder
 from app.optimizations.speculative import SpeculativeDecoder
 
 
@@ -21,7 +22,8 @@ class GenerationResult:
 
 
 class LLMEngine:
-    """Generates text from the target model, optionally with speculative decoding.
+    """Generates text from the target model, optionally with speculative decoding
+    or prompt lookup decoding.
 
     Both paths sample from the same distribution (the target model at the given
     temperature, no top-k or top-p), so the optimization switches only change
@@ -36,6 +38,8 @@ class LLMEngine:
         num_draft_tokens: int,
         target_name: str,
         draft_name: str,
+        prompt_lookup_max_ngram: int = 3,
+        prompt_lookup_num_tokens: int = 5,
     ):
         if draft_model.config.vocab_size != target_model.config.vocab_size:
             raise ValueError(
@@ -49,6 +53,9 @@ class LLMEngine:
         self.device = next(target_model.parameters()).device
         self.context_length = target_model.config.max_position_embeddings
         self.speculative_decoder = SpeculativeDecoder(target_model, draft_model, num_draft_tokens)
+        self.prompt_lookup_decoder = PromptLookupDecoder(
+            target_model, prompt_lookup_max_ngram, prompt_lookup_num_tokens
+        )
         # One generation at a time: the models are shared and requests run in
         # FastAPI's thread pool.
         self._lock = threading.Lock()
@@ -63,6 +70,8 @@ class LLMEngine:
             num_draft_tokens=settings.num_draft_tokens,
             target_name=settings.target_model,
             draft_name=settings.draft_model,
+            prompt_lookup_max_ngram=settings.prompt_lookup_max_ngram,
+            prompt_lookup_num_tokens=settings.prompt_lookup_num_tokens,
         )
 
     def generate(
@@ -72,8 +81,11 @@ class LLMEngine:
         temperature: float = 0.7,
         use_speculative: bool = True,
         use_kv_cache: bool = True,
+        use_prompt_lookup: bool = False,
         generator: Optional[torch.Generator] = None,
     ) -> GenerationResult:
+        if use_speculative and use_prompt_lookup:
+            raise ValueError("Turn off use_speculative to use prompt lookup decoding; they can't be combined")
         input_ids = self.tokenizer(prompt, return_tensors="pt")["input_ids"][0].to(self.device)
         if len(input_ids) + max_tokens > self.context_length:
             raise ValueError(
@@ -84,8 +96,9 @@ class LLMEngine:
         with self._lock:
             start = time.perf_counter()
             drafted = accepted = 0
-            if use_speculative:
-                result = self.speculative_decoder.generate(
+            if use_speculative or use_prompt_lookup:
+                decoder = self.speculative_decoder if use_speculative else self.prompt_lookup_decoder
+                result = decoder.generate(
                     input_ids,
                     max_new_tokens=max_tokens,
                     temperature=temperature,
