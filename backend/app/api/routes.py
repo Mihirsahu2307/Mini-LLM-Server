@@ -17,9 +17,12 @@ class GenerateRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     use_speculative: bool = True
     use_kv_cache: bool = True
+    # Can't be combined with use_speculative.
+    use_prompt_lookup: bool = False
 
 
 class OptimizationStats(BaseModel):
+    # Guessed tokens, from the draft model or from prompt lookup.
     speculative_tokens_drafted: int
     speculative_tokens_accepted: int
     speculative_tokens_rejected: int
@@ -44,6 +47,7 @@ def generate_text(request: GenerateRequest, engine: LLMEngine = Depends(get_engi
             temperature=request.temperature,
             use_speculative=request.use_speculative,
             use_kv_cache=request.use_kv_cache,
+            use_prompt_lookup=request.use_prompt_lookup,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
