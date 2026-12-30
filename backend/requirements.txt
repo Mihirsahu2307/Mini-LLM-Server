@@ -3,3 +3,6 @@ uvicorn==0.24.0
 pydantic==2.4.2
 transformers==4.35.0
 torch==2.1.0
+# torch 2.1 was built against NumPy 1.x and can't use NumPy 2, which pip would
+# otherwise install alongside transformers.
+numpy==1.26.4
