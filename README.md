@@ -25,6 +25,30 @@ docker compose up --build
 
 The models download from Hugging Face on first start.
 
+### Without Docker
+
+Running the two parts directly skips the Docker build, which helps on a slower machine. You need Python 3.9, 3.10 or 3.11 (the pinned torch 2.1 has no packages for newer versions) and Node.js 18 or later.
+
+In one terminal, start the API:
+
+```bash
+cd backend
+python3.11 -m venv .venv   # or python3.10 / python3.9
+source .venv/bin/activate  # on Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn app.main:app --port 8000
+```
+
+In a second terminal, start the chat page:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Then open http://localhost:5173. The chat page talks to the API at http://localhost:8000.
+
 ### API
 
 `POST /api/generate`
